@@ -3,6 +3,7 @@
 
 const ALLOWED_ORIGINS = [
   'https://rutherfordecology.github.io',
+  'https://whatdatbird.rutherfordecology.co.nz', // the app's own address once it moves there
   'http://localhost:8765',
 ];
 
