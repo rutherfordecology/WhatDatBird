@@ -35,14 +35,26 @@ export default {
       const base = `gen:${encodeURIComponent(gen)}+sp:${encodeURIComponent(sp)}+grp:birds+q:">C"`;
       const key  = encodeURIComponent(env.XC_KEY);
 
-      // Try with length filter first; fall back to any length if no results
-      let xcRes = await fetch(`https://xeno-canto.org/api/3/recordings?query=${base}+len:"<15"&per_page=10&key=${key}`);
-      let body  = await xcRes.text();
-      let d     = JSON.parse(body);
+      // xeno-canto sits behind an anti-bot check that answers bare
+      // requests with an HTML page; a named client asking for JSON gets through.
+      const xc = async (q) => {
+        const r = await fetch(`https://xeno-canto.org/api/3/recordings?query=${q}&per_page=10&key=${key}`, {
+          headers: { 'User-Agent': 'WhatDatBird/6 (+https://whatdatbird.rutherfordecology.co.nz)', 'Accept': 'application/json' },
+        });
+        const text = await r.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch (e) {}
+        return { r, text, data };
+      };
 
-      if (!d.recordings?.length) {
-        xcRes = await fetch(`https://xeno-canto.org/api/3/recordings?query=${base}&per_page=10&key=${key}`);
-        body  = await xcRes.text();
+      // Try with length filter first; fall back to any length if no results
+      let { r: xcRes, text: body, data: d } = await xc(`${base}+len:"<15"`);
+      if (d && !d.recordings?.length) ({ r: xcRes, text: body, data: d } = await xc(base));
+      if (!d) {
+        return new Response(JSON.stringify({ error: 'xeno-canto did not return JSON', status: xcRes.status, start: body.slice(0, 300) }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders },
+        });
       }
 
       return new Response(body, {
