@@ -204,9 +204,14 @@
 const CONTINENT_ORDER = ['Africa','Antarctica','Asia','Europe','North America','Oceania','South America','Other'];
 let _libraryQuizzes = [];
 const ADMIN_MODE = new URLSearchParams(window.location.search).get('admin') === '1';
-const GH_TOKEN = ['github','pat','11CD5YDQQ0BqwCXNYdVbgz_5iHfac6fd0MNVZZLhiPrnFnFTzcTj8N7l1MQ7ro9gn6CNE4N7VHlt7DOCis'].join('_');
-const GH_REPO  = 'rutherfordecology/WhatDatBird';
-const GH_FILE  = 'quizzes.json';
+// Quizzes, scores and the missing-photo log are kept by a Cloudflare Worker, whatdatbird-data. On localhost, one running there.
+const DATA_API = location.hostname === 'localhost' ? 'http://localhost:8798' : 'https://whatdatbird-data.rutherfordecology.workers.dev';
+async function dataApi(path, body, headers = {}) {
+  const r = await fetch(DATA_API + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || `error ${r.status}`), { status: r.status });
+  return d;
+}
 
 function quizCoords(q) {
   // Return {lat, lng} from whichever field is present, or null
@@ -234,9 +239,9 @@ async function resolveQuizCoords(q) {
 
 async function loadLibrary() {
   try {
-    const quizzesPath = (location.pathname.includes('/beta/') ? '../' : '') + 'quizzes.json';
-    const r = await fetch(`${quizzesPath}?_=${Date.now()}`);
-    const d = await r.json();
+    let d;
+    try { d = await dataApi('/quizzes'); }
+    catch { d = await (await fetch((location.pathname.includes('/beta/') ? '../' : '') + 'quizzes.json')).json(); } // the library as it was in December 2026
     const quizzes = d.quizzes || [];
 
     const groups = {};
@@ -378,23 +383,12 @@ if (ADMIN_MODE) {
   document.body.insertBefore(bar, document.body.firstChild);
 }
 
-async function adminReadQuizzes() {
-  const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
-    headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' }
-  });
-  if (!r.ok) throw new Error(`Read failed: ${r.status}`);
-  const d = await r.json();
-  const data = JSON.parse(decodeURIComponent(escape(atob(d.content.replace(/\n/g,'')))).replace(/^﻿/,''));
-  return { sha: d.sha, data };
-}
-
-async function adminWriteQuizzes(sha, data, message) {
-  const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
-    method: 'PUT',
-    headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, sha, content: btoa(unescape(encodeURIComponent(JSON.stringify(data, null, 2)))) })
-  });
-  if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.message || r.status); }
+// The admin key is checked by the Worker and kept in this browser; a wrong one is forgotten
+async function adminSend(path, body) {
+  const KEY = 'whatdatbird_admin_key', key = localStorage.getItem(KEY) || (prompt('Admin key:') || '').trim();
+  if (!key) throw new Error('No admin key given');
+  try { const d = await dataApi(path, body, { 'X-Admin-Key': key }); localStorage.setItem(KEY, key); return d; }
+  catch (e) { if (e.status === 401) localStorage.removeItem(KEY); throw e; }
 }
 
 async function adminRename(url) {
@@ -404,14 +398,8 @@ async function adminRename(url) {
   const newName = prompt('Rename quiz:', current);
   if (!newName || newName === current) return;
   try {
-    const { sha, data } = await adminReadQuizzes();
-    const entry = data.quizzes.find(x => x.url === url);
-    if (!entry) throw new Error('Quiz not found in file');
-    entry.description = newName;
-    entry.name = `WhatDatBird? - ${newName}`;
-    entry.url = entry.url.replace(/place_name=[^&]*/, `place_name=${encodeURIComponent(newName)}`);
-    await adminWriteQuizzes(sha, data, `Rename quiz: ${current} → ${newName}`);
-    alert(`Renamed to "${newName}". Reload in ~1 min to see changes.`);
+    const { renamed } = await adminSend('/quizzes/rename', { url, name: newName });
+    alert(`Renamed to "${renamed.description}".`);
     loadLibrary();
   } catch(e) { alert(`Error: ${e.message}`); }
 }
@@ -422,12 +410,8 @@ async function adminDelete(url) {
   const name = q.description || q.name;
   if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
   try {
-    const { sha, data } = await adminReadQuizzes();
-    const before = data.quizzes.length;
-    data.quizzes = data.quizzes.filter(x => x.url !== url);
-    if (data.quizzes.length === before) throw new Error('Quiz not found in file');
-    await adminWriteQuizzes(sha, data, `Delete quiz: ${name}`);
-    alert(`Deleted "${name}". Reload in ~1 min to see changes.`);
+    await adminSend('/quizzes/delete', { url });
+    alert(`Deleted "${name}".`);
     loadLibrary();
   } catch(e) { alert(`Error: ${e.message}`); }
 }

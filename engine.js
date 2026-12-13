@@ -14,10 +14,17 @@ const STREAK_TARGET = 10;
 const CONFETTI_COLORS = ['#1a5940','#2a7a58','#6dba9a','#d4a84b','#2c5f8a','#7aaed4','#8a6020','#d47a7a'];
 const CORRECT_MSGS = ['Amazing!','Brilliant!','Yes!','On fire!','Super!','Spot on!','Nailed it!','Perfect!','Woohoo!','Awesome!','Great job!','Fantastic!'];
 const STREAK_MSGS  = {3:'3 in a row!', 5:'5 streak - flying!', 7:'Lucky 7!', 9:'One more!!!'};
-const GH_TOKEN = ['github','pat','11CD5YDQQ0BqwCXNYdVbgz_5iHfac6fd0MNVZZLhiPrnFnFTzcTj8N7l1MQ7ro9gn6CNE4N7VHlt7DOCis'].join('_');
-const GH_REPO  = 'rutherfordecology/WhatDatBird';
-const GH_FILE  = 'quizzes.json';
-const LB_FILE  = 'leaderboard.json';
+// Quizzes, scores and the missing-photo log are kept by a Cloudflare Worker, whatdatbird-data. On localhost, one running there.
+const DATA_API = location.hostname === 'localhost' ? 'http://localhost:8798' : 'https://whatdatbird-data.rutherfordecology.workers.dev';
+async function dataApi(path, body, headers = {}) {
+  const r = await fetch(DATA_API + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || `error ${r.status}`), { status: r.status });
+  return d;
+}
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+// This place's name on the leaderboards; a board is this, _ and the mode
+const lbPlace = () => CFG.placeId ? `${CFG.placeId}` : `coord_${CFG.coordLat.toFixed(3)}_${CFG.coordLng.toFixed(3)}`;
 
 // Expand ISO country codes in iNat place names e.g. "Milne Bay, PG" → "Milne Bay, Papua New Guinea"
 const ISO_TO_COUNTRY = {
@@ -854,22 +861,17 @@ async function loadIntroLb(panel) {
   if (introLbHtml !== null) { panel.innerHTML = introLbHtml; return; }
   panel.innerHTML = '<p style="text-align:center;color:#9b9890;font-size:0.85rem">Loading…</p>';
   try {
-    const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${LB_FILE}`, {
-      headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' }
-    });
-    if (!r.ok) throw new Error();
-    const d = await r.json();
-    const data = JSON.parse(atob(d.content.replace(/\n/g,'')));
+    const data = await dataApi(`/scores?place=${lbPlace()}`);
     const MODES = [{key:'easy',label:'Common'},{key:'hard',label:'Birder'},{key:'complete',label:'Complete'},{key:'rarity',label:'Rarity'}];
     const html = MODES.map(({key, label}) => {
-      const lbKey = CFG.placeId ? `${CFG.placeId}_${key}` : `coord_${CFG.coordLat.toFixed(3)}_${CFG.coordLng.toFixed(3)}_${key}`;
+      const lbKey = `${lbPlace()}_${key}`;
       const entries = data.boards?.[lbKey] || [];
       if (!entries.length) return '';
       return `<div style="margin-bottom:14px">
         <div class="lb-title" style="margin-bottom:6px">${icon('award',{size:14})} ${label}</div>
         ${entries.map((e,i) => `<div class="lb-row-item">
           <span class="lb-rank">${i+1}</span>
-          <span class="lb-name">${e.name}</span>
+          <span class="lb-name">${escHtml(e.name)}</span>
           <span class="lb-score">${e.rounds ?? 1} round${(e.rounds ?? 1) !== 1 ? 's' : ''} · ${e.score} birds</span>
           <span class="lb-date">${e.date}</span>
         </div>`).join('')}
@@ -1075,12 +1077,7 @@ function unlockLeaderboard() {
 
 async function checkInLibrary() {
   try {
-    const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
-      headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' }
-    });
-    if (!r.ok) return;
-    const d = await r.json();
-    const data = JSON.parse(decodeURIComponent(escape(atob(d.content.replace(/\n/g, '')))).replace(/^﻿/, ''));
+    const data = await dataApi('/quizzes');
     const alreadyIn = CFG.placeId
       ? data.quizzes.some(q => String(q.place_id) === String(CFG.placeId))
       : data.quizzes.some(q => q.coord_lat && Math.abs(q.coord_lat - CFG.coordLat) < 0.001 && Math.abs(q.coord_lng - CFG.coordLng) < 0.001);
@@ -1533,22 +1530,7 @@ async function logNoPhoto(bird) {
   const entry = { name: bird.name, latin: bird.latin || '', place: CFG.placeName, date: new Date().toISOString().split('T')[0] };
   console.warn('[WhatDatBird] No photo — skipping:', bird.name, bird.latin);
   try {
-    const headers = { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' };
-    const NP_FILE = 'nophoto.json';
-    const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${NP_FILE}`, { headers });
-    let log = [], sha;
-    if (r.ok) {
-      const d = await r.json();
-      sha = d.sha;
-      log = JSON.parse(atob(d.content.replace(/\n/g,'')));
-    }
-    if (log.some(e => e.latin === entry.latin && e.place === entry.place)) return;
-    log.push(entry);
-    await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${NP_FILE}`, {
-      method: 'PUT',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: `Log missing photo: ${entry.name} (${entry.place})`, sha, content: btoa(unescape(encodeURIComponent(JSON.stringify(log, null, 2)))) }),
-    });
+    await dataApi('/nophoto', { name: entry.name, latin: entry.latin, place: entry.place });
   } catch {}
 }
 
@@ -1689,21 +1671,11 @@ function _advance() {
 }
 
 // ── Leaderboard ───────────────────────────────────────────────────────────
-async function readLB() {
-  const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${LB_FILE}`, {
-    headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' }
-  });
-  if (!r.ok) return { sha: null, data: { boards: {} } };
-  const d = await r.json();
-  const data = JSON.parse(decodeURIComponent(escape(atob(d.content.replace(/\n/g, '')))).replace(/^﻿/, ''));
-  return { sha: d.sha, data };
-}
-
 async function loadLeaderboard(scrollTo = false) {
   const board = document.getElementById('lbBoard');
   if (!board) return;
   try {
-    const { data } = await readLB();
+    const data = await dataApi(`/scores?place=${lbPlace()}`);
     const MODES = [
       { key: 'easy', label: 'Common' }, { key: 'hard', label: 'Birder' },
       { key: 'complete', label: 'Complete' }, { key: 'rarity', label: 'Rarity' },
@@ -1711,16 +1683,14 @@ async function loadLeaderboard(scrollTo = false) {
     let html = '';
     for (const { key, label } of MODES) {
       const suffix = isAudioMode(key) ? '_audio' : '';
-      const lbKey = CFG.placeId
-        ? `${CFG.placeId}_${key}${suffix}`
-        : `coord_${CFG.coordLat.toFixed(3)}_${CFG.coordLng.toFixed(3)}_${key}${suffix}`;
+      const lbKey = `${lbPlace()}_${key}${suffix}`;
       const entries = (data.boards?.[lbKey] || []).slice(0, 10);
       if (!entries.length) continue;
       const boardLabel = suffix ? `${label} ${icon('volume',{size:12})}` : label;
       html += `<div style="margin-bottom:14px"><div class="lb-title" style="margin-bottom:6px">${icon('award',{size:14})} ${boardLabel}</div>` +
         entries.map((e, i) => `<div class="lb-row-item">
           <span class="lb-rank">${i + 1}</span>
-          <span class="lb-name">${e.name}</span>
+          <span class="lb-name">${escHtml(e.name)}</span>
           <span class="lb-score">${e.rounds ?? 1} round${(e.rounds ?? 1) !== 1 ? 's' : ''} · ${e.score} birds</span>
           <span class="lb-date">${e.date}</span>
         </div>`).join('') + '</div>';
@@ -1739,35 +1709,8 @@ async function submitScore() {
   if (msgEl) { msgEl.style.color='#2a7a58'; msgEl.textContent='Saving...'; }
 
   try {
-    const { sha, data } = await readLB();
-    if (!data.boards)     data.boards     = {};
-    if (!data.plays)      data.plays      = {};
-    if (!data.play_dates) data.play_dates = {};
-    const audioSuffix = isAudioMode() ? '_audio' : '';
-    const key = CFG.placeId ? `${CFG.placeId}_${state.mode}${audioSuffix}` : `coord_${CFG.coordLat.toFixed(3)}_${CFG.coordLng.toFixed(3)}_${state.mode}${audioSuffix}`;
-    if (!data.boards[key]) data.boards[key] = [];
-    data.plays[key] = (data.plays[key] || 0) + 1;
-    const today = new Date().toISOString().split('T')[0];
-    data.play_dates[today] = (data.play_dates[today] || 0) + 1;
-    data.boards[key].push({ name, rounds: state.roundsCompleted, score: state.totalSeen, pts: state.totalCorrect, date: new Date().toISOString().split('T')[0] });
-    data.boards[key].sort((a, b) => (b.rounds ?? 1) - (a.rounds ?? 1) || (a.score ?? 0) - (b.score ?? 0));
-    data.boards[key] = data.boards[key].slice(0, 10);
-
-    const body = JSON.stringify({
-      message: `Leaderboard: ${name} scored ${state.roundsCompleted} round(s) / ${state.totalSeen} birds at ${CFG.placeName}`,
-      sha: sha || undefined,
-      content: btoa(unescape(encodeURIComponent(JSON.stringify(data, null, 2)))),
-    });
-    const putR = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${LB_FILE}`, {
-      method: 'PUT',
-      headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json', 'Content-Type': 'application/json' },
-      body,
-    });
-    if (putR.status === 409) {
-      if (msgEl) { msgEl.style.color='#8a6020'; msgEl.textContent='Someone else is recording a score — please try again in a moment.'; }
-      return;
-    }
-    if (!putR.ok) throw new Error(`GitHub write ${putR.status}`);
+    await dataApi('/scores', { board: `${lbPlace()}_${state.mode}${isAudioMode() ? '_audio' : ''}`, name, rounds: state.roundsCompleted, score: state.totalSeen, pts: state.totalCorrect });
+    introLbHtml = null; // so the start page gets the new score
     if (entry) entry.style.display = 'none';
     loadLeaderboard(true);
   } catch (e) {
@@ -1780,39 +1723,10 @@ async function saveToLibrary() {
   const msg = document.getElementById('saveLibMsg');
   if (!CFG.placeId && !CFG.coordLat) return;
   const quizLabel = CFG.placeName;
-  const libraryLabel = isAudioMode() ? `${quizLabel} (Audio)` : quizLabel;
   const saveBtn = document.getElementById('saveLibBtn');
   if (saveBtn) saveBtn.disabled = true;
   msg.style.color = '#2a7a58';
-  msg.textContent = 'Reading library...';
-
-  // 1. Read current quizzes.json from GitHub
-  let sha, data;
-  try {
-    const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
-      headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json' }
-    });
-    if (!r.ok) throw new Error(`GitHub read ${r.status}`);
-    const d = await r.json();
-    sha  = d.sha;
-    data = JSON.parse(decodeURIComponent(escape(atob(d.content.replace(/\n/g, '')))).replace(/^﻿/, ''));
-  } catch (e) {
-    msg.style.color = '#8a2c2c';
-    msg.textContent = `Read failed: ${e.message}`;
-    btn.disabled = false;
-    return;
-  }
-
-  const alreadySaved = CFG.placeId
-    ? data.quizzes.some(q => String(q.place_id) === String(CFG.placeId))
-    : data.quizzes.some(q => q.coord_lat && Math.abs(q.coord_lat - CFG.coordLat) < 0.001 && Math.abs(q.coord_lng - CFG.coordLng) < 0.001);
-  if (alreadySaved) {
-    msg.textContent = 'Already in the library!';
-    btn.style.display = 'none';
-    return;
-  }
-
-  // 2. Fetch place metadata
+  // 1. Fetch place metadata
   msg.textContent = 'Fetching place info...';
   let continent = 'Other', country = CFG.placeName, photoTaxon = null, lat = null, lng = null;
 
@@ -1869,53 +1783,14 @@ async function saveToLibrary() {
   }
   } // end else (place_id mode)
 
-  // 3. Write updated quizzes.json to GitHub
+  // 2. Save it; the Worker writes the entry, and says if the place is there already
   msg.textContent = 'Saving...';
-  const quizEntry = CFG.placeId ? {
-    name:        `WhatDatBird? - ${libraryLabel}`,
-    continent,
-    country,
-    description: libraryLabel,
-    species:     null,
-    type:        'dynamic',
-    url:         `quiz.html?place_id=${CFG.placeId}&place_name=${encodeURIComponent(quizLabel)}${isAudioMode() ? '&mode=audio' : ''}`,
-    place_id:    Number(CFG.placeId),
-    photo_taxon: photoTaxon,
-    lat,
-    lng,
-    added:       new Date().toISOString().split('T')[0],
-  } : {
-    name:        `WhatDatBird? - ${libraryLabel}`,
-    continent,
-    country,
-    description: libraryLabel,
-    species:     null,
-    type:        'dynamic',
-    url:         `quiz.html?lat=${CFG.coordLat}&lng=${CFG.coordLng}&place_name=${encodeURIComponent(quizLabel)}${CFG.coordCC ? '&country_code='+CFG.coordCC : ''}${isAudioMode() ? '&mode=audio' : ''}`,
-    coord_lat:   CFG.coordLat,
-    coord_lng:   CFG.coordLng,
-    photo_taxon: photoTaxon,
-    lat,
-    lng,
-    added:       new Date().toISOString().split('T')[0],
-  };
-  data.quizzes.push(quizEntry);
   try {
-    const body = JSON.stringify({
-      message: `Add ${CFG.placeName} to quiz library`,
-      sha,
-      content: btoa(unescape(encodeURIComponent(JSON.stringify(data, null, 2)))),
+    const saved = await dataApi('/quizzes', {
+      ...(CFG.placeId ? { place_id: Number(CFG.placeId) } : { coord_lat: CFG.coordLat, coord_lng: CFG.coordLng, country_code: CFG.coordCC || '' }),
+      label: quizLabel, audio: !!isAudioMode(), continent, country, photo_taxon: photoTaxon, lat, lng,
     });
-    const putR = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
-      method: 'PUT',
-      headers: { Authorization: `token ${GH_TOKEN}`, Accept: 'application/vnd.github.v3+json', 'Content-Type': 'application/json' },
-      body,
-    });
-    if (!putR.ok) {
-      const errD = await putR.json().catch(() => ({}));
-      throw new Error(`GitHub write ${putR.status}: ${errD.message || ''}`);
-    }
-    msg.textContent = '✓ Added to library! Will appear in ~1 minute.';
+    msg.textContent = saved.already ? 'Already in the library!' : '✓ Added to library!';
     const section = document.getElementById('saveLibSection');
     if (section) section.style.display = 'none';
     unlockLeaderboard();

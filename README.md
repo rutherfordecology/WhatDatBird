@@ -21,13 +21,13 @@ Each question shows a photo or call, and a set of multiple-choice names drawn fr
 | Bird calls | Xeno-canto, via a Cloudflare Worker proxy (`whatdatbird-xc-proxy`) that keeps the API key off the client; up to 10 quality A/B recordings under 10s pooled per species |
 | Field notes | Wikipedia REST API extracts, fetched by Latin name |
 | Local/indigenous names | iNaturalist locale-aware lookups, supplemented by `place-names/*.json` for specific places |
-| Quiz library & leaderboards | Static JSON (`quizzes.json`, `leaderboard.json`) written back to this repo via the GitHub API |
+| Quiz library & leaderboards | A Cloudflare Worker with a D1 database, `whatdatbird-data`, in its own folder beside this one. `quizzes.json` here is only a fallback copy |
 
-The leaderboard is keyed by `placeId_mode` (or `coord_lat_lng_mode` for arbitrary map points), keeps the top 10 entries per board, and returns a friendly 409 message on a conflicting write rather than failing silently.
+The leaderboard is keyed by `placeId_mode` (or `coord_lat_lng_mode` for arbitrary map points), and keeps the top 10 entries per board. Admin mode (`?admin=1`) asks for an admin key, which the Worker checks.
 
 ## Architecture
 
-The app is a static site with no backend: `index.html` is the landing page (search, map picker, library, species browser), `quiz.html` runs the quiz for any place, and `about.html` is a standalone about page. All three share `engine.js`, which handles data loading, quiz logic, rendering, and the leaderboard. `version.js` is the single source of truth for `APP_VERSION` — every page loads it first and derives its `engine.js?v=` cache-busting query string from it automatically.
+The app is a static site, with Workers only for saved data and bird calls: `index.html` is the landing page (search, map picker, library, species browser), `quiz.html` runs the quiz for any place, and `about.html` is a standalone about page. All three share `engine.js`, which handles data loading, quiz logic, rendering, and the leaderboard. `version.js` is the single source of truth for `APP_VERSION` — every page loads it first and derives its `engine.js?v=` cache-busting query string from it automatically.
 
 `beta/` mirrors the root files and is used to test changes before they're promoted to production. It's served from the same `main` branch — GitHub Pages serves the whole repo, so `beta/` is live at `/beta/` immediately, not on a separate branch. It's also a full PWA: installable via `manifest.json`, with `sw.js` providing offline fallback.
 
